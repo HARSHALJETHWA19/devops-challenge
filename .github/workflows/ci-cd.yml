@@ -14,45 +14,93 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Show environment
+        shell: pwsh
+        run: |
+          Write-Host "Runner: $env:RUNNER_NAME"
+          Write-Host "OS: $env:RUNNER_OS"
+          Write-Host "Architecture: $env:RUNNER_ARCH"
+
+          Write-Host "`nTool versions:"
+          docker --version
+          kind --version
+          kubectl version --client
+          helm version
+          python --version
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: app/requirements.txt
 
       - name: Install dependencies
+        shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r app/requirements.txt
-          pip install pytest httpx
+          python -m pip install -r app/requirements.txt
+          python -m pip install pytest httpx
 
       - name: Run tests
+        shell: pwsh
         env:
           PYTHONPATH: .
-        run: pytest -q
+        run: |
+          pytest -q
 
       - name: Build Docker image
-        shell: bash
+        shell: pwsh
+        env:
+          IMAGE: fluid-ai-app:${{ github.sha }}
         run: |
-          IMAGE="fluid-ai-app:${GITHUB_SHA}"
-          docker build -t "$IMAGE" ./app
+          Write-Host "Building image: $env:IMAGE"
+          docker build -t $env:IMAGE .\app
 
       - name: Load image into Kind
-        shell: bash
+        shell: pwsh
+        env:
+          IMAGE: fluid-ai-app:${{ github.sha }}
         run: |
-          kind load docker-image "fluid-ai-app:${GITHUB_SHA}" --name fluid-ai
+          Write-Host "Loading image into Kind: $env:IMAGE"
+          kind load docker-image $env:IMAGE --name fluid-ai
+
+      - name: Verify Kind cluster
+        shell: pwsh
+        run: |
+          kubectl get nodes
+          kubectl cluster-info
 
       - name: Deploy with Helm
-        shell: bash
+        shell: pwsh
+        env:
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          helm upgrade --install fluid-ai ./helm/fluid-ai \
-            --namespace default \
-            --set image.repository=fluid-ai-app \
-            --set image.tag="${GITHUB_SHA}" \
+          helm upgrade --install fluid-ai .\helm\fluid-ai `
+            --namespace default `
+            --set image.repository=fluid-ai-app `
+            --set image.tag=$env:IMAGE_TAG `
             --set image.pullPolicy=Never
 
       - name: Verify rollout
-        shell: bash
+        shell: pwsh
         run: |
           kubectl rollout status deployment/fluid-ai --timeout=120s
+          kubectl get deployments
           kubectl get pods -o wide
           kubectl get svc
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          Write-Host "Checking application readiness..."
+
+          $pod = kubectl get pods `
+            -l app.kubernetes.io/name=fluid-ai `
+            -o jsonpath="{.items[0].metadata.name}"
+
+          Write-Host "Testing pod: $pod"
+
+          kubectl exec $pod -- python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"
+
+          Write-Host "Smoke test passed."
