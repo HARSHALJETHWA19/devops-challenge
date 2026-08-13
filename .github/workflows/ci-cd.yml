@@ -1,0 +1,58 @@
+name: CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-test-deploy:
+    runs-on: self-hosted
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r app/requirements.txt
+          pip install pytest httpx
+
+      - name: Run tests
+        env:
+          PYTHONPATH: .
+        run: pytest -q
+
+      - name: Build Docker image
+        shell: bash
+        run: |
+          IMAGE="fluid-ai-app:${GITHUB_SHA}"
+          docker build -t "$IMAGE" ./app
+
+      - name: Load image into Kind
+        shell: bash
+        run: |
+          kind load docker-image "fluid-ai-app:${GITHUB_SHA}" --name fluid-ai
+
+      - name: Deploy with Helm
+        shell: bash
+        run: |
+          helm upgrade --install fluid-ai ./helm/fluid-ai \
+            --namespace default \
+            --set image.repository=fluid-ai-app \
+            --set image.tag="${GITHUB_SHA}" \
+            --set image.pullPolicy=Never
+
+      - name: Verify rollout
+        shell: bash
+        run: |
+          kubectl rollout status deployment/fluid-ai --timeout=120s
+          kubectl get pods -o wide
+          kubectl get svc
