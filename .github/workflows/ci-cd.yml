@@ -11,28 +11,13 @@ jobs:
     runs-on: self-hosted
 
     steps:
+
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Show environment
-        shell: powershell
-        run: |
-          Write-Host "Runner: $env:RUNNER_NAME"
-          Write-Host "OS: $env:RUNNER_OS"
-          Write-Host "Architecture: $env:RUNNER_ARCH"
-
-          Write-Host "`nTool versions:"
-          docker --version
-          kind --version
-          kubectl version --client
-          helm version
-          python --version
-          pip --version
 
       - name: Install dependencies
         shell: powershell
         run: |
-          python -m pip install --user --upgrade pip
           python -m pip install --user -r app/requirements.txt
           python -m pip install --user pytest httpx
 
@@ -48,7 +33,6 @@ jobs:
         env:
           IMAGE: fluid-ai-app:${{ github.sha }}
         run: |
-          Write-Host "Building image: $env:IMAGE"
           docker build -t $env:IMAGE .\app
 
       - name: Load image into Kind
@@ -56,14 +40,7 @@ jobs:
         env:
           IMAGE: fluid-ai-app:${{ github.sha }}
         run: |
-          Write-Host "Loading image into Kind: $env:IMAGE"
           kind load docker-image $env:IMAGE --name fluid-ai
-
-      - name: Verify Kind cluster
-        shell: powershell
-        run: |
-          kubectl get nodes
-          kubectl cluster-info
 
       - name: Deploy with Helm
         shell: powershell
@@ -76,25 +53,32 @@ jobs:
             --set image.tag=$env:IMAGE_TAG `
             --set image.pullPolicy=Never
 
-      - name: Verify rollout
+      - name: Verify deployment
         shell: powershell
         run: |
           kubectl rollout status deployment/fluid-ai --timeout=120s
-          kubectl get deployments
-          kubectl get pods -o wide
+          kubectl get pods
           kubectl get svc
 
       - name: Smoke test
         shell: powershell
         run: |
-          Write-Host "Checking application readiness..."
+          $ErrorActionPreference = "Stop"
 
           $pod = kubectl get pods `
-            -l app.kubernetes.io/name=fluid-ai `
+            -l app=fluid-ai `
             -o jsonpath="{.items[0].metadata.name}"
 
-          Write-Host "Testing pod: $pod"
+          if ([string]::IsNullOrWhiteSpace($pod)) {
+            Write-Error "No application pod found."
+            exit 1
+          }
 
           kubectl exec $pod -- python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/health').read().decode())"
+
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Health check failed."
+            exit 1
+          }
 
           Write-Host "Smoke test passed."
